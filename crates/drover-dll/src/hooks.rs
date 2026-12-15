@@ -13,7 +13,9 @@ use drover_common::protocol::{
     parse_http_connect, strip_proxy_switch_wide,
 };
 use drover_common::proxy::{ProxyConfig, ProxyProtocol};
-use minhook::MinHook;
+use minhook_sys::{
+    MH_CreateHook, MH_ERROR_ALREADY_INITIALIZED, MH_EnableHook, MH_Initialize, MH_OK,
+};
 use windows_sys::Win32::Foundation::{
     BOOL, ERROR_MORE_DATA, ERROR_SUCCESS, ERROR_UNSUPPORTED_TYPE, HANDLE, HMODULE,
 };
@@ -210,12 +212,17 @@ unsafe fn install_hook(
     let Some(target) = (unsafe { GetProcAddress(module, proc_name.as_ptr().cast::<u8>()) }) else {
         return;
     };
-    let Ok(trampoline) = (unsafe {
-        MinHook::create_hook(target as *mut c_void, detour_fn as *mut c_void)
-    }) else {
-        return;
+    let mut trampoline: *mut c_void = core::ptr::null_mut();
+    let status = unsafe {
+        MH_CreateHook(
+            target as *mut c_void,
+            detour_fn as *mut c_void,
+            &mut trampoline,
+        )
     };
-    trampoline_slot.store(trampoline, Ordering::Release);
+    if status == MH_OK && !trampoline.is_null() {
+        trampoline_slot.store(trampoline, Ordering::Release);
+    }
 }
 
 pub unsafe fn init(hinst_dll: HMODULE) {
@@ -252,6 +259,11 @@ pub unsafe fn init(hinst_dll: HMODULE) {
         .is_some_and(|s| s.proxy.is_some() && !s.is_phoenix);
 
     unsafe {
+        let mh_status = MH_Initialize();
+        if mh_status != MH_OK && mh_status != MH_ERROR_ALREADY_INITIALIZED {
+            return;
+        }
+
         let h_kernel32 = load_or_get_module("kernel32.dll");
         let h_advapi32 = load_or_get_module("advapi32.dll");
         let h_ws2 = load_or_get_module("ws2_32.dll");
@@ -332,7 +344,7 @@ pub unsafe fn init(hinst_dll: HMODULE) {
             );
         }
 
-        let _ = MinHook::enable_all_hooks();
+        let _ = MH_EnableHook(core::ptr::null_mut());
     }
 }
 

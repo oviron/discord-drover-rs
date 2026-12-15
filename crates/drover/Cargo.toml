@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 drover-common = { path = "../drover-common" }
+miniz_oxide = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -21,6 +22,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+miniz_oxide = "0.9"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

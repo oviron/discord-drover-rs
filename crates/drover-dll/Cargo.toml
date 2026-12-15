@@ -8,10 +8,10 @@ license.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-drover-common = { path = "../drover-common" }
 
 [target.'cfg(windows)'.dependencies]
-minhook = "0.9"
+drover-common = { path = "../drover-common" }
+minhook-sys = "0.1"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
