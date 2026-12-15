@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.1
+## v1.0.1
 
 - **Pareto binary size optimization**:
   - Switched `drover-dll` from `minhook` (which pulled `tracing` and `log` into both DLLs) to raw `minhook-sys` bindings.
