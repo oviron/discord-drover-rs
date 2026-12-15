@@ -71,14 +71,18 @@ jobs:
               pe = pefile.PE(path)
               assert pe.FILE_HEADER.Machine == expected_machine, f"{path}: bad machine"
               by_name = {}
+              by_ord = {}
               for sym in pe.DIRECTORY_ENTRY_EXPORT.symbols:
                   assert sym.name is not None, f"{path}: unnamed export ordinal {sym.ordinal}"
                   name = sym.name.decode("ascii")
-                  assert EXPECTED_EXPORTS.get(sym.ordinal) == name, (
-                      f"{path}: ordinal {sym.ordinal} expected {EXPECTED_EXPORTS.get(sym.ordinal)}, got {name}"
-                  )
+                  by_ord[sym.ordinal] = name
                   by_name[name] = sym.address
-              assert len(by_name) == 48, f"{path}: expected 48 exports, got {len(by_name)}"
+              for ord_num, exp_name in EXPECTED_EXPORTS.items():
+                  assert by_ord.get(ord_num) == exp_name, (
+                      f"{path}: ordinal {ord_num} expected {exp_name}, got {by_ord.get(ord_num)}"
+                  )
+              extra = set(by_name.keys()) - set(EXPECTED_EXPORTS.values()) - {"DllMain"}
+              assert not extra, f"{path}: unexpected exports: {sorted(extra)}"
 
               cs = Cs(CS_ARCH_X86, cs_mode)
               for probe in ("VerQueryValueW", "CreateDispatcherQueueController"):

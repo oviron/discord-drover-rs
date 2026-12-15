@@ -11,7 +11,7 @@ mod hooks;
 /// Must only be called by the Windows OS loader with a valid `hinst_dll` module handle.
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn DllMain(
+unsafe extern "system" fn DllMain(
     hinst_dll: windows_sys::Win32::Foundation::HMODULE,
     fdw_reason: u32,
     _lpv_reserved: *mut core::ffi::c_void,
