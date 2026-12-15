@@ -101,8 +101,8 @@ jobs:
 
       - name: Build single-binary drover.exe
         env:
-          DROVER_DLL_X64: target/x86_64-pc-windows-msvc/release/drover_dll.dll
-          DROVER_DLL_X86: target/i686-pc-windows-msvc/release/drover_dll.dll
+          DROVER_DLL_X64: ${{ github.workspace }}/target/x86_64-pc-windows-msvc/release/drover_dll.dll
+          DROVER_DLL_X86: ${{ github.workspace }}/target/i686-pc-windows-msvc/release/drover_dll.dll
         run: |
           cargo build --release -p drover --target x86_64-pc-windows-msvc
 
