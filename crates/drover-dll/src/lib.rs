@@ -22,8 +22,10 @@ pub unsafe extern "system" fn DllMain(
             windows_sys::Win32::System::LibraryLoader::DisableThreadLibraryCalls(hinst_dll);
         }
         static INIT: std::sync::Once = std::sync::Once::new();
-        INIT.call_once(|| unsafe {
-            hooks::init(hinst_dll);
+        INIT.call_once(|| {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                hooks::init(hinst_dll);
+            }));
         });
     }
     1

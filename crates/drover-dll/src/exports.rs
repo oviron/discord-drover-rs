@@ -6,10 +6,14 @@ use drover_common::options::{DLL_FILENAME, PHOENIX_DLL_FILENAME};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
+unsafe extern "system" fn default_stub() -> i32 {
+    0x80004005u32 as i32 // E_FAIL
+}
+
 macro_rules! define_forwards {
     ($(($slot:ident, $name:ident, $c_name:literal)),* $(,)?) => {
         $(
-            static $slot: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+            static $slot: AtomicPtr<c_void> = AtomicPtr::new(default_stub as *mut c_void);
 
             #[cfg(target_arch = "x86_64")]
             /// # Safety

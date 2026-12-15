@@ -52,9 +52,17 @@ impl SocketManager {
     }
 
     pub fn is_first_send(&self, sock: usize) -> Option<SocketEntry> {
+        self.consume_first_send_if(sock, |_| true)
+    }
+
+    /// Consumes the first-send flag only when `predicate` returns true for the socket entry.
+    pub fn consume_first_send_if<F>(&self, sock: usize, predicate: F) -> Option<SocketEntry>
+    where
+        F: FnOnce(&SocketEntry) -> bool,
+    {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = guard.iter_mut().find(|e| e.sock == sock)?;
-        if entry.has_sent {
+        if entry.has_sent || !predicate(entry) {
             return None;
         }
         entry.has_sent = true;
@@ -113,6 +121,15 @@ mod tests {
         assert!(mgr.is_first_send(12).unwrap().is_udp);
         assert!(mgr.is_first_send(13).unwrap().is_udp);
         assert!(mgr.is_first_send(999).is_none());
+    }
+
+    #[test]
+    fn consume_first_send_if_preserves_flag_when_predicate_false() {
+        let mgr = SocketManager::new();
+        mgr.add(42, SOCK_STREAM, IPPROTO_TCP);
+        assert!(mgr.consume_first_send_if(42, |e| e.is_udp).is_none());
+        assert!(mgr.consume_first_send_if(42, |e| e.is_tcp).is_some());
+        assert!(mgr.consume_first_send_if(42, |e| e.is_tcp).is_none());
     }
 
     #[test]

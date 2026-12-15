@@ -1,4 +1,3 @@
-LIBRARY drover
 EXPORTS
     GetFileVersionInfoA @1
     GetFileVersionInfoByHandle @2

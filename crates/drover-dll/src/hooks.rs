@@ -35,6 +35,7 @@ use crate::socket_manager::SocketManager;
 
 const FROM_PROTOCOL_INFO: i32 = -1;
 const KEY_NAME_INFORMATION_CLASS: i32 = 3;
+const ERROR_INVALID_FUNCTION: i32 = 1;
 const REGISTRY_USER_CURRENT_USER: &str = "\\REGISTRY\\USER\\CurrentUser";
 
 #[repr(C)]
@@ -432,29 +433,32 @@ fn get_registry_key_path(hkey: HKEY) -> Option<String> {
         return None;
     }
     let nt_query_key: FnNtQueryKey = unsafe { core::mem::transmute(nt_query_key_ptr) };
-    let mut buf = [0u8; 1024];
+    let mut buf = [0u32; 256];
+    let byte_cap = core::mem::size_of_val(&buf);
     let mut result_len: u32 = 0;
     let status = unsafe {
         nt_query_key(
             hkey as HANDLE,
             KEY_NAME_INFORMATION_CLASS,
             buf.as_mut_ptr() as *mut c_void,
-            buf.len() as u32,
+            byte_cap as u32,
             &mut result_len,
         )
     };
     if status != 0 {
         return None;
     }
-    let name_len = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-    if name_len > buf.len().saturating_sub(4) {
+    let name_len = buf[0] as usize;
+    if name_len > byte_cap.saturating_sub(4) {
         return None;
     }
-    let wide_len = name_len / 2;
-    let mut wide = Vec::with_capacity(wide_len);
-    for chunk in buf[4..4 + wide_len * 2].as_chunks::<2>().0 {
-        wide.push(u16::from_ne_bytes(*chunk));
-    }
+    let bytes = unsafe { core::slice::from_raw_parts(buf[1..].as_ptr() as *const u8, name_len) };
+    let wide: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_ne_bytes(*c))
+        .collect();
     Some(String::from_utf16_lossy(&wide))
 }
 
@@ -548,7 +552,7 @@ unsafe extern "system" fn my_reg_query_value_ex_w(
 
     let real = REAL_REG_QUERY_VALUE_EX_W.load(Ordering::Acquire);
     if real.is_null() {
-        return 0;
+        return ERROR_INVALID_FUNCTION;
     }
     let f: FnRegQueryValueExW = unsafe { core::mem::transmute(real) };
     unsafe { f(h_key, lp_value_name, lp_reserved, lp_type, lp_data, lpcb_data) }
@@ -583,7 +587,7 @@ unsafe extern "system" fn my_reg_get_value_w(
 
     let real = REAL_REG_GET_VALUE_W.load(Ordering::Acquire);
     if real.is_null() {
-        return 0;
+        return ERROR_INVALID_FUNCTION;
     }
     let f: FnRegGetValueW = unsafe { core::mem::transmute(real) };
     unsafe { f(h_key, lp_sub_key, lp_value, dw_flags, pdw_type, pv_data, pcb_data) }
@@ -614,7 +618,17 @@ unsafe extern "system" fn my_create_process_w(
     lp_process_information: *mut PROCESS_INFORMATION,
 ) -> BOOL {
     if let Some(state) = STATE.get() {
-        if let Some(app_path) = unsafe { wide_ptr_to_string(lp_application_name) }
+        let target_path = unsafe { wide_ptr_to_string(lp_application_name) }.or_else(|| {
+            unsafe { wide_ptr_to_string(lp_command_line) }.map(|cmd| {
+                let trimmed = cmd.trim_start();
+                if let Some(rest) = trimmed.strip_prefix('"') {
+                    rest.split('"').next().unwrap_or("").to_string()
+                } else {
+                    trimmed.split_whitespace().next().unwrap_or("").to_string()
+                }
+            })
+        });
+        if let Some(app_path) = target_path
             && let Some(app_name) = Path::new(&app_path).file_name().and_then(|n| n.to_str())
             && (is_discord_executable(app_name)
                 || app_name.eq_ignore_ascii_case("reg.exe")
@@ -664,12 +678,18 @@ unsafe extern "system" fn my_exit_process(u_exit_code: u32) -> ! {
     }
 
     let real = REAL_EXIT_PROCESS.load(Ordering::Acquire);
+    if real.is_null() {
+        std::process::exit(u_exit_code as i32);
+    }
     let f: FnExitProcess = unsafe { core::mem::transmute(real) };
     unsafe { f(u_exit_code) }
 }
 
 unsafe extern "system" fn my_socket(af: i32, r#type: i32, protocol: i32) -> SOCKET {
     let real = REAL_SOCKET.load(Ordering::Acquire);
+    if real.is_null() {
+        return INVALID_SOCKET;
+    }
     let f: FnSocket = unsafe { core::mem::transmute(real) };
     let res = unsafe { f(af, r#type, protocol) };
     if res != INVALID_SOCKET
@@ -689,6 +709,9 @@ unsafe extern "system" fn my_wsa_socket_w(
     dw_flags: u32,
 ) -> SOCKET {
     let real = REAL_WSA_SOCKET_W.load(Ordering::Acquire);
+    if real.is_null() {
+        return INVALID_SOCKET;
+    }
     let f: FnWSASocketW = unsafe { core::mem::transmute(real) };
     let res = unsafe { f(af, r#type, protocol, lp_protocol_info, g, dw_flags) };
     if res != INVALID_SOCKET
@@ -715,13 +738,12 @@ unsafe extern "system" fn my_wsa_send(
     lp_completion_routine: FnLPWSAOverlappedCompletionRoutine,
 ) -> i32 {
     if let Some(state) = STATE.get()
-        && let Some(entry) = state.sockets.is_first_send(s)
-        && entry.is_tcp
         && let Some(cfg) = &state.proxy
         && cfg.protocol == ProxyProtocol::Http
         && let Some((login, password)) = &cfg.auth
         && !lp_buffers.is_null()
         && dw_buffer_count == 1
+        && state.sockets.consume_first_send_if(s, |e| e.is_tcp).is_some()
     {
         let wsabuf = unsafe { &*lp_buffers };
         if !wsabuf.buf.is_null() && wsabuf.len > 0 {
@@ -731,6 +753,9 @@ unsafe extern "system" fn my_wsa_send(
     }
 
     let real = REAL_WSA_SEND.load(Ordering::Acquire);
+    if real.is_null() {
+        return -1;
+    }
     let f: FnWSASend = unsafe { core::mem::transmute(real) };
     unsafe {
         f(
@@ -749,10 +774,10 @@ unsafe fn send_udp_bypass(sock: SOCKET, payload_len: i32, to_addr: *const SOCKAD
     let Some(state) = STATE.get() else {
         return;
     };
-    let Some(entry) = state.sockets.is_first_send(sock) else {
+    if to_addr.is_null() || to_len <= 0 || payload_len != 74 {
         return;
-    };
-    if !entry.is_udp || to_addr.is_null() || to_len <= 0 || payload_len != 74 {
+    }
+    if state.sockets.consume_first_send_if(sock, |e| e.is_udp).is_none() {
         return;
     }
     let real_sendto_ptr = REAL_SENDTO.load(Ordering::Acquire);
@@ -794,6 +819,9 @@ unsafe extern "system" fn my_wsa_send_to(
     }
 
     let real = REAL_WSA_SEND_TO.load(Ordering::Acquire);
+    if real.is_null() {
+        return -1;
+    }
     let f: FnWSASendTo = unsafe { core::mem::transmute(real) };
     unsafe {
         f(
@@ -821,6 +849,9 @@ unsafe extern "system" fn my_sendto(
     unsafe { send_udp_bypass(s, len, to, tolen) };
 
     let real = REAL_SENDTO.load(Ordering::Acquire);
+    if real.is_null() {
+        return -1;
+    }
     let f: FnSendTo = unsafe { core::mem::transmute(real) };
     unsafe { f(s, buf, len, flags, to, tolen) }
 }
@@ -847,8 +878,13 @@ unsafe fn convert_http_to_socks5(
         return false;
     };
 
-    let real_send: FnSend = unsafe { core::mem::transmute(REAL_SEND.load(Ordering::Acquire)) };
-    let real_recv: FnRecv = unsafe { core::mem::transmute(REAL_RECV.load(Ordering::Acquire)) };
+    let real_send_ptr = REAL_SEND.load(Ordering::Acquire);
+    let real_recv_ptr = REAL_RECV.load(Ordering::Acquire);
+    if real_send_ptr.is_null() || real_recv_ptr.is_null() {
+        return false;
+    }
+    let real_send: FnSend = unsafe { core::mem::transmute(real_send_ptr) };
+    let real_recv: FnRecv = unsafe { core::mem::transmute(real_recv_ptr) };
 
     let greeting = [0x05u8, 0x01, 0x00];
     if unsafe { real_send(sock, greeting.as_ptr(), greeting.len() as i32, flags) }
@@ -891,38 +927,63 @@ unsafe fn convert_http_to_socks5(
 
 unsafe extern "system" fn my_send(s: SOCKET, buf: *const u8, len: i32, flags: i32) -> i32 {
     if let Some(state) = STATE.get()
-        && let Some(entry) = state.sockets.is_first_send(s)
         && !state.is_phoenix
-        && entry.is_tcp
+        && !buf.is_null()
+        && len >= 8
+        && state.sockets.consume_first_send_if(s, |e| e.is_tcp).is_some()
         && unsafe { convert_http_to_socks5(state, s, buf, len, flags) }
     {
         return len;
     }
 
     let real = REAL_SEND.load(Ordering::Acquire);
+    if real.is_null() {
+        return -1;
+    }
     let f: FnSend = unsafe { core::mem::transmute(real) };
     unsafe { f(s, buf, len, flags) }
 }
 
 unsafe extern "system" fn my_recv(s: SOCKET, buf: *mut u8, len: i32, flags: i32) -> i32 {
     let real = REAL_RECV.load(Ordering::Acquire);
+    if real.is_null() {
+        return -1;
+    }
     let f: FnRecv = unsafe { core::mem::transmute(real) };
     let res = unsafe { f(s, buf, len, flags) };
 
     if let Some(state) = STATE.get()
         && !state.is_phoenix
-        && res >= 10
+        && res >= 4
         && !buf.is_null()
         && state.sockets.reset_fake_http_proxy_flag(s)
     {
-        let slice = unsafe { core::slice::from_raw_parts_mut(buf, res as usize) };
+        let slice = unsafe { core::slice::from_raw_parts(buf, res as usize) };
         if slice.starts_with(&[0x05, 0x00, 0x00]) {
-            const HTTP_200: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
-            if HTTP_200.len() <= len as usize {
-                unsafe {
-                    core::ptr::copy_nonoverlapping(HTTP_200.as_ptr(), buf, HTTP_200.len());
+            let expected_len = match slice[3] {
+                0x01 => Some(10usize),
+                0x04 => Some(22usize),
+                0x03 if res >= 5 => Some(7usize + slice[4] as usize),
+                _ => None,
+            };
+            if let Some(exp) = expected_len {
+                let mut total = res as usize;
+                while total < exp {
+                    let mut drain = [0u8; 256];
+                    let need = (exp - total).min(drain.len());
+                    let extra = unsafe { f(s, drain.as_mut_ptr(), need as i32, 0) };
+                    if extra <= 0 {
+                        break;
+                    }
+                    total += extra as usize;
                 }
-                return HTTP_200.len() as i32;
+                const HTTP_200: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
+                if HTTP_200.len() <= len as usize {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(HTTP_200.as_ptr(), buf, HTTP_200.len());
+                    }
+                    return HTTP_200.len() as i32;
+                }
             }
         }
     }

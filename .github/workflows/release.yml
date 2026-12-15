@@ -1,0 +1,179 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-verify:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+          components: clippy
+
+      - name: Run unit tests and clippy
+        run: |
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build drover-dll (x64 and x86)
+        run: |
+          cargo build --release -p drover-dll --target x86_64-pc-windows-msvc
+          cargo build --release -p drover-dll --target i686-pc-windows-msvc
+
+      - name: Verify DLL PE headers, exports, and naked stubs
+        run: |
+          python -m pip install --quiet pefile capstone
+          python - <<'PY'
+          import pefile
+          from capstone import Cs, CS_ARCH_X86, CS_MODE_64, CS_MODE_32
+
+          EXPECTED_EXPORTS = {
+              1: "GetFileVersionInfoA", 2: "GetFileVersionInfoByHandle",
+              3: "GetFileVersionInfoExA", 4: "GetFileVersionInfoExW",
+              5: "GetFileVersionInfoSizeA", 6: "GetFileVersionInfoSizeExA",
+              7: "GetFileVersionInfoSizeExW", 8: "GetFileVersionInfoSizeW",
+              9: "GetFileVersionInfoW", 10: "VerFindFileA", 11: "VerFindFileW",
+              12: "VerInstallFileA", 13: "VerInstallFileW", 14: "VerLanguageNameA",
+              15: "VerLanguageNameW", 16: "VerQueryValueA", 17: "VerQueryValueW",
+              18: "CoreUICallComputeMaximumMessageSize", 19: "CoreUICallCreateConversationHost",
+              20: "CoreUICallCreateEndpointHost", 21: "CoreUICallCreateEndpointHostWithSendPriority",
+              22: "CoreUICallGetAddressOfParameterInBuffer", 23: "CoreUICallReceive",
+              24: "CoreUICallSend", 25: "CoreUICallSendVaList", 26: "CoreUIConfigureTestHost",
+              27: "CoreUIConfigureUserIntegration", 28: "CoreUICreate",
+              29: "CoreUICreateAnonymousStream", 30: "CoreUICreateEx",
+              31: "CoreUIInitializeTestService", 32: "CoreUIOpenExisting",
+              33: "CoreUIRouteToTestRegistrar", 34: "CoreUIUninitializeTestService",
+              35: "CreateDispatcherQueueController", 36: "CreateDispatcherQueueForCurrentThread",
+              37: "DllCanUnloadNow", 38: "DllGetActivationFactory", 39: "DllGetClassObject",
+              40: "GetDispatcherQueueForCurrentThread", 41: "MsgBlobCreateShared",
+              42: "MsgBlobCreateStack", 43: "MsgBufferShare", 44: "MsgRelease",
+              45: "MsgStringCreateShared", 46: "MsgStringCreateStack",
+              47: "ServiceMain", 48: "SvchostPushServiceGlobals",
+          }
+
+          def check_dll(path, expected_machine, cs_mode):
+              pe = pefile.PE(path)
+              assert pe.FILE_HEADER.Machine == expected_machine, f"{path}: bad machine"
+              by_name = {}
+              for sym in pe.DIRECTORY_ENTRY_EXPORT.symbols:
+                  assert sym.name is not None, f"{path}: unnamed export ordinal {sym.ordinal}"
+                  name = sym.name.decode("ascii")
+                  assert EXPECTED_EXPORTS.get(sym.ordinal) == name, (
+                      f"{path}: ordinal {sym.ordinal} expected {EXPECTED_EXPORTS.get(sym.ordinal)}, got {name}"
+                  )
+                  by_name[name] = sym.address
+              assert len(by_name) == 48, f"{path}: expected 48 exports, got {len(by_name)}"
+
+              cs = Cs(CS_ARCH_X86, cs_mode)
+              for probe in ("VerQueryValueW", "CreateDispatcherQueueController"):
+                  rva = by_name[probe]
+                  code = pe.get_data(rva, 16)
+                  insns = list(cs.disasm(code, pe.OPTIONAL_HEADER.ImageBase + rva))
+                  assert insns and insns[0].mnemonic == "jmp", (
+                      f"{path} [{probe}]: expected naked jmp, got {insns[0].mnemonic if insns else 'none'}"
+                  )
+                  print(f"{path} [{probe}]: {insns[0].mnemonic} {insns[0].op_str}")
+
+          check_dll("target/x86_64-pc-windows-msvc/release/drover_dll.dll", 0x8664, CS_MODE_64)
+          check_dll("target/i686-pc-windows-msvc/release/drover_dll.dll", 0x014c, CS_MODE_32)
+          print("DLL PE, export, and naked stub checks passed!")
+          PY
+
+      - name: Build single-binary drover.exe
+        env:
+          DROVER_DLL_X64: target/x86_64-pc-windows-msvc/release/drover_dll.dll
+          DROVER_DLL_X86: target/i686-pc-windows-msvc/release/drover_dll.dll
+        run: |
+          cargo build --release -p drover --target x86_64-pc-windows-msvc
+
+      - name: Smoke-test drover.exe CLI install and uninstall
+        run: |
+          python - <<'PY'
+          import os, shutil, struct, subprocess, tempfile
+
+          def make_pe(path, is_x64):
+              buf = bytearray(256)
+              buf[0:2] = b"MZ"
+              buf[0x3c] = 0x80
+              buf[0x80:0x84] = b"PE\0\0"
+              machine = 0x8664 if is_x64 else 0x014c
+              struct.pack_into("<H", buf, 0x84, machine)
+              with open(path, "wb") as f:
+                  f.write(buf)
+
+          def pe_machine(path):
+              with open(path, "rb") as f:
+                  buf = f.read(256)
+              pe_off = struct.unpack_from("<I", buf, 0x3c)[0]
+              return struct.unpack_from("<H", buf, pe_off + 4)[0]
+
+          exe = "target/x86_64-pc-windows-msvc/release/drover.exe"
+          tmp = tempfile.mkdtemp(prefix="drover_smoke_")
+          try:
+              app64 = os.path.join(tmp, "app-1.0.9273")
+              app32 = os.path.join(tmp, "app-1.0.9001")
+              phx64 = os.path.join(tmp, "phoenix-1.0.100")
+              for d in (app64, app32, phx64):
+                  os.makedirs(d)
+              make_pe(os.path.join(app64, "Discord.exe"), True)
+              make_pe(os.path.join(app32, "Discord.exe"), False)
+              make_pe(os.path.join(phx64, "Discord.exe"), True)
+
+              subprocess.run(
+                  [exe, "--install", "--proxy", "socks5://127.0.0.1:10808", "--dir", app64, "--dir", app32, "--dir", phx64],
+                  check=True,
+              )
+
+              assert pe_machine(os.path.join(app64, "version.dll")) == 0x8664
+              assert pe_machine(os.path.join(app32, "version.dll")) == 0x014c
+              assert pe_machine(os.path.join(phx64, "CoreMessaging.dll")) == 0x8664
+              for d in (app64, app32, phx64):
+                  assert os.path.isfile(os.path.join(d, "drover.ini"))
+                  assert os.path.isfile(os.path.join(d, "drover-packet.bin"))
+
+              subprocess.run([exe, "--uninstall", "--dir", app64, "--dir", app32, "--dir", phx64], check=True)
+              assert not os.path.exists(os.path.join(app64, "version.dll"))
+              assert not os.path.exists(os.path.join(app32, "version.dll"))
+              assert not os.path.exists(os.path.join(phx64, "CoreMessaging.dll"))
+              assert os.path.isfile(os.path.join(app64, "Discord.exe"))
+              print("Live drover.exe smoke test passed!")
+          finally:
+              shutil.rmtree(tmp, ignore_errors=True)
+          PY
+
+      - name: Generate checksum
+        run: |
+          mkdir -p release-assets
+          cp target/x86_64-pc-windows-msvc/release/drover.exe release-assets/drover.exe
+          (cd release-assets && sha256sum drover.exe > drover.exe.sha256)
+          ls -lh release-assets/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drover-windows-x64
+          path: release-assets/*
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/drover.exe
+            release-assets/drover.exe.sha256
+          generate_release_notes: true
