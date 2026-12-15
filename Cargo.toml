@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/drover-common",
+    "crates/drover-dll",
+    "crates/drover",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

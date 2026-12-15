@@ -1,0 +1,25 @@
+[package]
+name = "drover-dll"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+drover-common = { path = "../drover-common" }
+
+[target.'cfg(windows)'.dependencies]
+minhook = "0.9"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Environment",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Memory",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+] }

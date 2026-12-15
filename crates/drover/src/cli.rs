@@ -1,0 +1,244 @@
+use std::path::PathBuf;
+
+use drover_common::proxy::ProxyConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliAction {
+    Gui,
+    Help,
+    Version,
+    Install {
+        proxy: Option<ProxyConfig>,
+        dirs: Vec<PathBuf>,
+    },
+    Uninstall {
+        dirs: Vec<PathBuf>,
+    },
+}
+
+pub fn usage_text() -> &'static str {
+    concat!(
+        "Discord Drover v",
+        env!("CARGO_PKG_VERSION"),
+        "\n\n",
+        "Usage:\n",
+        "  drover [OPTIONS]\n\n",
+        "When invoked without arguments on Windows, launches the GUI.\n\n",
+        "Options:\n",
+        "  --install         Install Drover into Discord directories\n",
+        "  --uninstall       Remove Drover from Discord directories\n",
+        "  --proxy <url>     Proxy URL (e.g. http://127.0.0.1:8080 or socks5://user:pass@127.0.0.1:10808)\n",
+        "  --direct          Install without proxy (direct connection)\n",
+        "  --dir <path>      Target Discord app-* / phoenix-* directory (repeatable; skips auto-discovery)\n",
+        "  -V, --version     Print version information\n",
+        "  -h, --help        Print this help message\n",
+    )
+}
+
+pub fn version_text() -> String {
+    format!("drover {}", env!("CARGO_PKG_VERSION"))
+}
+
+pub fn parse_args<I, S>(args: I) -> Result<CliAction, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut iter = args.into_iter().peekable();
+    if iter.peek().is_none() {
+        return Ok(CliAction::Gui);
+    }
+
+    let mut install = false;
+    let mut uninstall = false;
+    let mut proxy_raw: Option<String> = None;
+    let mut direct = false;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut help = false;
+    let mut version = false;
+
+    while let Some(arg) = iter.next() {
+        let s = arg.as_ref();
+        match s {
+            "-h" | "--help" => help = true,
+            "-V" | "--version" => version = true,
+            "--install" => install = true,
+            "--uninstall" => uninstall = true,
+            "--direct" => direct = true,
+            "--proxy" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --proxy".to_string())?;
+                if proxy_raw.is_some() {
+                    return Err("--proxy specified multiple times".to_string());
+                }
+                proxy_raw = Some(val.as_ref().to_string());
+            }
+            "--dir" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --dir".to_string())?;
+                let path = val.as_ref().trim();
+                if path.is_empty() {
+                    return Err("--dir path cannot be empty".to_string());
+                }
+                dirs.push(PathBuf::from(path));
+            }
+            _ if s.starts_with("--proxy=") => {
+                let val = &s["--proxy=".len()..];
+                if proxy_raw.is_some() {
+                    return Err("--proxy specified multiple times".to_string());
+                }
+                proxy_raw = Some(val.to_string());
+            }
+            _ if s.starts_with("--dir=") => {
+                let val = s["--dir=".len()..].trim();
+                if val.is_empty() {
+                    return Err("--dir path cannot be empty".to_string());
+                }
+                dirs.push(PathBuf::from(val));
+            }
+            _ => return Err(format!("unknown argument: {s}")),
+        }
+    }
+
+    if help {
+        return Ok(CliAction::Help);
+    }
+    if version {
+        return Ok(CliAction::Version);
+    }
+
+    if install && uninstall {
+        return Err("--install and --uninstall cannot be used together".to_string());
+    }
+    if proxy_raw.is_some() && direct {
+        return Err("--proxy and --direct cannot be used together".to_string());
+    }
+
+    if install {
+        let proxy = match proxy_raw {
+            Some(raw) => {
+                let parsed = ProxyConfig::parse(&raw)
+                    .ok_or_else(|| format!("invalid proxy URL: {raw}"))?;
+                Some(parsed)
+            }
+            None if direct => None,
+            None => {
+                return Err(
+                    "missing proxy mode for --install: specify --proxy <url> or --direct"
+                        .to_string(),
+                );
+            }
+        };
+        return Ok(CliAction::Install { proxy, dirs });
+    }
+
+    if uninstall {
+        if proxy_raw.is_some() || direct {
+            return Err("--proxy and --direct cannot be used with --uninstall".to_string());
+        }
+        return Ok(CliAction::Uninstall { dirs });
+    }
+
+    Err("no action specified: use --install, --uninstall, or --help".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drover_common::proxy::ProxyProtocol;
+
+    #[test]
+    fn empty_args_launches_gui() {
+        let res = parse_args(Vec::<&str>::new()).unwrap();
+        assert_eq!(res, CliAction::Gui);
+    }
+
+    #[test]
+    fn parses_help_and_version() {
+        assert_eq!(parse_args(["--help"]).unwrap(), CliAction::Help);
+        assert_eq!(parse_args(["-h"]).unwrap(), CliAction::Help);
+        assert_eq!(parse_args(["--version"]).unwrap(), CliAction::Version);
+        assert_eq!(parse_args(["-V"]).unwrap(), CliAction::Version);
+    }
+
+    #[test]
+    fn parses_install_with_proxy_and_repeatable_dirs() {
+        let res = parse_args([
+            "--install",
+            "--proxy",
+            "socks5://alice:secret@127.0.0.1:10808",
+            "--dir",
+            "/tmp/app-1.0.1",
+            "--dir=/tmp/phoenix-1.0.2",
+        ])
+        .unwrap();
+
+        match res {
+            CliAction::Install { proxy, dirs } => {
+                let p = proxy.expect("proxy expected");
+                assert_eq!(p.protocol, ProxyProtocol::Socks5);
+                assert_eq!(p.host, "127.0.0.1");
+                assert_eq!(p.port, 10808);
+                assert_eq!(p.auth, Some(("alice".into(), "secret".into())));
+                assert_eq!(
+                    dirs,
+                    vec![
+                        PathBuf::from("/tmp/app-1.0.1"),
+                        PathBuf::from("/tmp/phoenix-1.0.2"),
+                    ]
+                );
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_install_direct_and_equals_proxy() {
+        let direct = parse_args(["--install", "--direct"]).unwrap();
+        assert_eq!(
+            direct,
+            CliAction::Install {
+                proxy: None,
+                dirs: Vec::new(),
+            }
+        );
+
+        let eq = parse_args(["--install", "--proxy=http://127.0.0.1:8080"]).unwrap();
+        match eq {
+            CliAction::Install { proxy, .. } => {
+                let p = proxy.unwrap();
+                assert_eq!(p.protocol, ProxyProtocol::Http);
+                assert_eq!(p.port, 8080);
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_uninstall() {
+        let res = parse_args(["--uninstall", "--dir", "C:\\Discord\\app-1.0.9"]).unwrap();
+        assert_eq!(
+            res,
+            CliAction::Uninstall {
+                dirs: vec![PathBuf::from("C:\\Discord\\app-1.0.9")],
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_combinations_and_values() {
+        assert!(parse_args(["--install", "--uninstall"]).is_err());
+        assert!(parse_args(["--install", "--proxy", "http://127.0.0.1:8080", "--direct"]).is_err());
+        assert!(parse_args(["--install"]).is_err());
+        assert!(parse_args(["--install", "--proxy", "not-a-proxy"]).is_err());
+        assert!(parse_args(["--install", "--proxy"]).is_err());
+        assert!(parse_args(["--uninstall", "--direct"]).is_err());
+        assert!(parse_args(["--uninstall", "--proxy", "http://127.0.0.1:8080"]).is_err());
+        assert!(parse_args(["--dir"]).is_err());
+        assert!(parse_args(["--dir="]).is_err());
+        assert!(parse_args(["--proxy", "http://127.0.0.1:8080"]).is_err());
+        assert!(parse_args(["--unknown"]).is_err());
+    }
+}
