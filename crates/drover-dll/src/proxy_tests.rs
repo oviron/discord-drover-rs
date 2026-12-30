@@ -3,12 +3,12 @@
 use core::ffi::c_void;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream, UdpSocket};
-use std::os::windows::io::AsRawSocket;
+use std::os::windows::io::{AsRawSocket, IntoRawSocket};
 use std::time::{Duration, Instant};
 
 use drover_common::proxy::ProxyConfig;
 use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, INVALID_SOCKET, IPPROTO_UDP, MSG_PEEK, SOCK_DGRAM, SOCKADDR, SOCKADDR_IN, SOCKET,
+    INVALID_SOCKET, IPPROTO_UDP, MSG_PEEK, SOCKADDR, SOCKADDR_IN, SOCKET,
     SOCKET_ERROR, UDP_SEND_MSG_SIZE, WSABUF, WSAEMSGSIZE, WSAENETUNREACH, WSAMSG,
     WSAPROTOCOL_INFOW,
 };
@@ -235,7 +235,8 @@ fn relays_overlapped_sends() {
 fn duplicated_handles_share_an_association() {
     let server = Server::start(Options::default());
     let udp = proxy_at(server.port);
-    let first = unsafe { socket(i32::from(AF_INET), SOCK_DGRAM, IPPROTO_UDP) };
+    // Bound: Windows refuses to read from a handle that was not when the other one was used
+    let first = app_socket().0.into_raw_socket() as SOCKET;
     udp.on_socket_created(first, None);
 
     let duplicate = |sock| unsafe {
