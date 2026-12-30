@@ -26,7 +26,7 @@ use minhook_sys::{
     MH_CreateHook, MH_ERROR_ALREADY_INITIALIZED, MH_EnableHook, MH_Initialize, MH_OK,
 };
 use windows_sys::Win32::Foundation::{
-    BOOL, CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_ENVVAR_NOT_FOUND,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_ENVVAR_NOT_FOUND,
     ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
     ERROR_UNSUPPORTED_TYPE, GetLastError, HANDLE, HMODULE, SetLastError,
 };
@@ -48,7 +48,7 @@ use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateMutexW, GetCurrentProcessId, PROCESS_INFORMATION, ResumeThread,
     STARTUPINFOW, Sleep,
 };
-use windows_sys::core::GUID;
+use windows_sys::core::{BOOL, GUID};
 
 use crate::exports::load_original_system_dll;
 use crate::socket_manager::SocketManager;
