@@ -17,6 +17,7 @@ use windows_sys::Win32::UI::Controls::{
     NM_RETURN, NMHDR, WC_LINK,
 };
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_DEFPUSHBUTTON,
     BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
@@ -302,9 +303,6 @@ impl GuiState {
 }
 
 fn set_enabled(ctrl: HWND, enabled: bool) {
-    unsafe extern "system" {
-        fn EnableWindow(hwnd: HWND, b_enable: i32) -> i32;
-    }
     unsafe {
         EnableWindow(ctrl, if enabled { 1 } else { 0 });
     }
