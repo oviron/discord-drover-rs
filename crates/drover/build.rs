@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn resolve_and_compress_dll(
+fn embed_compressed(
     env_var: &str,
     rustc_env_var: &str,
     compressed_name: &str,
@@ -28,15 +28,15 @@ fn resolve_and_compress_dll(
         bytes
     } else {
         if is_windows_release {
-            panic!("{env_var} must be set to a valid DLL path for Windows release builds");
+            panic!("{env_var} must be set to a valid file path for Windows release builds");
         }
-        b"DROVER_PLACEHOLDER_DLL".to_vec()
+        b"DROVER_PLACEHOLDER".to_vec()
     };
 
     let compressed = miniz_oxide::deflate::compress_to_vec(&raw, 10);
     let out_path = out_dir.join(compressed_name);
     fs::write(&out_path, &compressed).unwrap_or_else(|e| {
-        panic!("failed to write compressed DLL `{}`: {e}", out_path.display());
+        panic!("failed to write compressed file `{}`: {e}", out_path.display());
     });
     println!("cargo:rustc-env={rustc_env_var}={}", out_path.display());
 }
@@ -47,20 +47,15 @@ fn main() {
     let profile = env::var("PROFILE").unwrap_or_default();
     let is_windows_release = target_os == "windows" && profile == "release";
 
-    resolve_and_compress_dll(
-        "DROVER_DLL_X64",
-        "DROVER_DLL_X64_DEFLATE_PATH",
-        "drover-x64.dll.deflate",
-        &out_dir,
-        is_windows_release,
-    );
-    resolve_and_compress_dll(
-        "DROVER_DLL_X86",
-        "DROVER_DLL_X86_DEFLATE_PATH",
-        "drover-x86.dll.deflate",
-        &out_dir,
-        is_windows_release,
-    );
+    for name in ["DLL_X64", "DLL_X86", "LAUNCHER_X64", "LAUNCHER_X86"] {
+        embed_compressed(
+            &format!("DROVER_{name}"),
+            &format!("DROVER_{name}_DEFLATE_PATH"),
+            &format!("{name}.deflate"),
+            &out_dir,
+            is_windows_release,
+        );
+    }
 
     println!("cargo:rerun-if-changed=../../assets/drover-packet.bin");
     println!("cargo:rerun-if-changed=../../assets/AppIcon.ico");

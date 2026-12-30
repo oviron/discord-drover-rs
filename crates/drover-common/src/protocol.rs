@@ -35,10 +35,29 @@ fn find_subslice(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         .map(|pos| from + pos)
 }
 
+fn has_proxy_auth_header(request: &[u8]) -> bool {
+    const NAME: &[u8] = b"\r\nProxy-Authorization:";
+    request.windows(NAME.len()).any(|w| w.eq_ignore_ascii_case(NAME))
+}
+
+/// Returns a CONNECT request with a `Proxy-Authorization` header added after the request line, for
+/// senders whose buffer does not have to keep its length.
+pub fn add_proxy_auth_header(request: &[u8], login: &str, password: &str) -> Option<Vec<u8>> {
+    if !request.starts_with(b"CONNECT ") || has_proxy_auth_header(request) {
+        return None;
+    }
+    let line_end = find_subslice(request, b"\r\n", 0)? + 2;
+    let creds = base64_encode(format!("{login}:{password}").as_bytes());
+    let mut out = request[..line_end].to_vec();
+    out.extend_from_slice(format!("Proxy-Authorization: Basic {creds}\r\n").as_bytes());
+    out.extend_from_slice(&request[line_end..]);
+    Some(out)
+}
+
 /// Replaces the `User-Agent: ...` line inside an HTTP request buffer in-place with
 /// `Proxy-Authorization: Basic <b64>\r\nX: XXXX...` while keeping the exact byte length unchanged.
 pub fn inject_proxy_auth_header(buf: &mut [u8], login: &str, password: &str) -> bool {
-    if find_subslice(buf, b"\r\nProxy-Authorization: ", 0).is_some() {
+    if !buf.starts_with(b"CONNECT ") || has_proxy_auth_header(buf) {
         return false;
     }
     let Some(ua_start) = find_subslice(buf, b"User-Agent:", 0) else {
@@ -66,24 +85,50 @@ pub fn inject_proxy_auth_header(buf: &mut [u8], login: &str, password: &str) -> 
     true
 }
 
-/// Parses `CONNECT host:port ...` from the start of an HTTP proxy request.
+/// Parses `CONNECT host:port ...` from the start of an HTTP proxy request. The space after the
+/// port has to be there, or the port may be cut off.
 pub fn parse_http_connect(buf: &[u8]) -> Option<(String, u16)> {
-    if !buf.starts_with(b"CONNECT ") {
-        return None;
-    }
-    let rest = &buf[8..];
-    let end = rest
-        .iter()
-        .position(|&b| b == b' ' || b == b'\r' || b == b'\n')
-        .unwrap_or(rest.len());
+    let rest = buf.strip_prefix(b"CONNECT ")?;
+    let end = rest.iter().position(|&b| b == b' ')?;
     let host_port = std::str::from_utf8(&rest[..end]).ok()?;
-    let colon = host_port.rfind(':')?;
-    let host = &host_port[..colon];
-    let port: u16 = host_port[colon + 1..].parse().ok()?;
-    if host.is_empty() || host.len() > 255 || port == 0 {
+    let (host, port) = host_port.rsplit_once(':')?;
+    let port: u16 = port.parse().ok()?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    if host.is_empty() || host.len() > 255 || host.contains(char::is_whitespace) || port == 0 {
         return None;
     }
     Some((host.to_string(), port))
+}
+
+pub const HTTP_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
+pub const HTTP_BAD_GATEWAY: &[u8] = b"HTTP/1.1 502 Bad Gateway\r\n\r\n";
+
+/// Total length of a SOCKS5 CONNECT reply, given at least its first 5 bytes.
+pub fn socks5_reply_len(head: &[u8; 5]) -> Option<usize> {
+    match head[3] {
+        1 => Some(10),
+        3 => Some(7 + usize::from(head[4])),
+        4 => Some(22),
+        _ => None,
+    }
+}
+
+/// Inserts a switch into a command line, before an unquoted ` -- ` that would end Chromium's
+/// switch parsing.
+pub fn insert_switch(command_line: &str, switch: &str) -> String {
+    let mut quoted = false;
+    for (i, c) in command_line.char_indices() {
+        let rest = &command_line[i..];
+        if c == '"' {
+            quoted = !quoted;
+        } else if !quoted && (rest.starts_with(" -- ") || rest == " --") {
+            return format!("{}{switch}{rest}", &command_line[..i]);
+        }
+    }
+    format!("{command_line}{switch}")
 }
 
 /// Builds a SOCKS5 `CONNECT` (domain name) request packet.
@@ -127,7 +172,9 @@ pub fn strip_proxy_switch_wide(cmdline: &mut [u16], switch: &str) -> bool {
 }
 
 pub fn is_proxy_value_name(name: &str) -> bool {
-    name.eq_ignore_ascii_case("ProxyEnable") || name.eq_ignore_ascii_case("ProxyServer")
+    ["ProxyEnable", "ProxyServer", "ProxyOverride"]
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(name))
 }
 
 const REGISTRY_USER_PREFIX: &str = "\\REGISTRY\\USER\\";
@@ -191,6 +238,46 @@ mod tests {
     }
 
     #[test]
+    fn adds_proxy_authorization_header() {
+        let req = b"CONNECT a.b:443 HTTP/1.1\r\nHost: a.b:443\r\n\r\n";
+        let out = add_proxy_auth_header(req, "user", "pass").unwrap();
+        assert_eq!(
+            out,
+            b"CONNECT a.b:443 HTTP/1.1\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\nHost: a.b:443\r\n\r\n"
+        );
+        assert_eq!(add_proxy_auth_header(&out, "user", "pass"), None);
+        let lower = b"CONNECT a.b:443 HTTP/1.1\r\nproxy-authorization: x\r\n\r\n";
+        assert_eq!(add_proxy_auth_header(lower, "user", "pass"), None);
+        assert_eq!(add_proxy_auth_header(b"GET / HTTP/1.1\r\n\r\n", "user", "pass"), None);
+    }
+
+    #[test]
+    fn rejects_incomplete_connect() {
+        assert_eq!(parse_http_connect(b"CONNECT a.b:44"), None);
+        assert_eq!(parse_http_connect(b"CONNECT a.b HTTP/1.1"), None);
+        assert_eq!(parse_http_connect(b"CONNECT a.b:0 HTTP/1.1"), None);
+        assert_eq!(parse_http_connect(b"GET / HTTP/1.1"), None);
+        assert_eq!(parse_http_connect(b"CONNECT [::1]:443 HTTP/1.1"), Some(("::1".into(), 443)));
+    }
+
+    #[test]
+    fn measures_socks5_replies() {
+        assert_eq!(socks5_reply_len(&[5, 0, 0, 1, 9]), Some(10));
+        assert_eq!(socks5_reply_len(&[5, 0, 0, 3, 9]), Some(16));
+        assert_eq!(socks5_reply_len(&[5, 0, 0, 4, 9]), Some(22));
+        assert_eq!(socks5_reply_len(&[5, 0, 0, 9, 9]), None);
+    }
+
+    #[test]
+    fn inserts_switch_before_the_end_of_switches() {
+        let f = |cmd| insert_switch(cmd, " --p=1");
+        assert_eq!(f(r#""C:\D.exe" --x"#), r#""C:\D.exe" --x --p=1"#);
+        assert_eq!(f("D.exe --x -- discord://y"), "D.exe --x --p=1 -- discord://y");
+        assert_eq!(f("D.exe --"), "D.exe --p=1 --");
+        assert_eq!(f(r#""C:\a -- b\D.exe" -- u"#), r#""C:\a -- b\D.exe" --p=1 -- u"#);
+    }
+
+    #[test]
     fn strips_proxy_switch_from_wide_cmdline() {
         let orig = "\"C:\\Discord\\Discord.exe\" --proxy-server=socks5://127.0.0.1:10808 --type=renderer";
         let mut wide: Vec<u16> = orig.encode_utf16().chain(std::iter::once(0)).collect();
@@ -204,7 +291,8 @@ mod tests {
     fn matches_internet_settings_registry_paths() {
         assert!(is_proxy_value_name("ProxyEnable"));
         assert!(is_proxy_value_name("proxyserver"));
-        assert!(!is_proxy_value_name("ProxyOverride"));
+        assert!(is_proxy_value_name("ProxyOverride"));
+        assert!(!is_proxy_value_name("AutoConfigURL"));
 
         assert!(is_internet_settings_path(
             "\\REGISTRY\\USER\\S-1-5-21-123\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",

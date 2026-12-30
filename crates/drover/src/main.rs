@@ -10,7 +10,7 @@ mod windows_env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use drover_common::install::{install_to_dirs, uninstall_from_dirs};
+use drover_common::install::{install_targets, install_to_roots, uninstall_from_roots};
 use drover_common::options::DroverOptions;
 
 use crate::cli::{CliAction, parse_args, usage_text, version_text};
@@ -27,19 +27,19 @@ fn attach_parent_console() {
 #[cfg(not(windows))]
 fn attach_parent_console() {}
 
-fn resolve_target_dirs(explicit_dirs: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+fn resolve_roots(explicit_dirs: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
     if !explicit_dirs.is_empty() {
         for dir in &explicit_dirs {
-            if !dir.is_dir() {
-                return Err(format!("target directory does not exist: {}", dir.display()));
+            if install_targets(vec![dir.clone()]).is_empty() {
+                return Err(format!("no Discord installation in {}", dir.display()));
             }
         }
-        return Ok(explicit_dirs);
+        return Ok(install_targets(explicit_dirs));
     }
 
     #[cfg(windows)]
     {
-        let found = windows_env::find_discord_dirs();
+        let found = windows_env::find_discord_roots();
         if found.is_empty() {
             Err("no Discord installations were found".to_string())
         } else {
@@ -86,42 +86,35 @@ fn run_cli(action: CliAction) -> Result<i32, String> {
             println!("{}", version_text());
             Ok(0)
         }
-        CliAction::Install { proxy, dirs } => {
+        CliAction::Install { proxy, udp, dirs } => {
             attach_parent_console();
-            let target_dirs = resolve_target_dirs(dirs)?;
+            let roots = resolve_roots(dirs)?;
             ensure_discord_not_running()?;
 
             let options = DroverOptions {
                 proxy: proxy.map_or_else(String::new, |p| p.format_proxy_url()),
+                proxy_udp: udp,
             };
-            let errors = install_to_dirs(&target_dirs, &options, &embedded_assets());
-            if errors.is_empty() {
-                for dir in &target_dirs {
-                    println!("Installed into {}", dir.display());
-                }
-                Ok(0)
-            } else {
-                let paths: Vec<String> = errors.iter().map(|p| p.display().to_string()).collect();
-                Err(format!("failed to write: {}", paths.join(", ")))
-            }
+            let errors = install_to_roots(&roots, &options, &embedded_assets());
+            report("Installed into", &roots, &errors)
         }
         CliAction::Uninstall { dirs } => {
             attach_parent_console();
-            let target_dirs = resolve_target_dirs(dirs)?;
+            let roots = resolve_roots(dirs)?;
             ensure_discord_not_running()?;
-
-            let errors = uninstall_from_dirs(&target_dirs);
-            if errors.is_empty() {
-                for dir in &target_dirs {
-                    println!("Uninstalled from {}", dir.display());
-                }
-                Ok(0)
-            } else {
-                let paths: Vec<String> = errors.iter().map(|p| p.display().to_string()).collect();
-                Err(format!("failed to remove: {}", paths.join(", ")))
-            }
+            report("Uninstalled from", &roots, &uninstall_from_roots(&roots))
         }
     }
+}
+
+fn report(done: &str, roots: &[PathBuf], errors: &[String]) -> Result<i32, String> {
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    for root in roots {
+        println!("{done} {}", root.display());
+    }
+    Ok(0)
 }
 
 fn main() -> ExitCode {

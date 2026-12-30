@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::ptr;
 
 use drover_common::discord::find_most_suitable_options_path;
-use drover_common::install::{install_to_dirs, uninstall_from_dirs};
+use drover_common::install::{install_to_roots, uninstall_from_roots};
 use drover_common::options::{DroverOptions, load_options};
 use drover_common::proxy::{ProxyConfig, ProxyProtocol};
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::embedded::embedded_assets;
-use crate::windows_env::{find_discord_dirs, is_discord_running, open_github_url, to_wide};
+use crate::windows_env::{find_discord_roots, is_discord_running, open_github_url, to_wide};
 
 const ID_RADIO_HTTP: i32 = 101;
 const ID_RADIO_SOCKS5: i32 = 102;
@@ -44,6 +44,7 @@ const ID_EDIT_PASSWORD: i32 = 108;
 const ID_BTN_INSTALL: i32 = 109;
 const ID_BTN_UNINSTALL: i32 = 110;
 const ID_LINK_GITHUB: i32 = 111;
+const ID_CHECK_UDP: i32 = 112;
 
 const BST_UNCHECKED: usize = 0;
 const BST_CHECKED: usize = 1;
@@ -59,6 +60,7 @@ struct GuiState {
     check_auth: HWND,
     edit_login: HWND,
     edit_password: HWND,
+    check_udp: HWND,
 }
 
 impl GuiState {
@@ -98,10 +100,11 @@ impl GuiState {
         set_enabled(self.check_auth, !direct);
         set_enabled(self.edit_login, auth);
         set_enabled(self.edit_password, auth);
+        set_enabled(self.check_udp, Self::is_checked(self.radio_socks5));
     }
 
     fn load_initial_options(&self) {
-        let dirs = find_discord_dirs();
+        let dirs = find_discord_roots();
         let current_dir = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let Some(opt_path) = find_most_suitable_options_path(&dirs, &current_dir) else {
             Self::set_checked(self.radio_http, true);
@@ -110,6 +113,7 @@ impl GuiState {
         };
 
         let opts = load_options(&opt_path);
+        Self::set_checked(self.check_udp, opts.proxy_udp);
         if opts.proxy.trim().is_empty() {
             Self::set_checked(self.radio_direct, true);
             self.update_enabled_states();
@@ -136,9 +140,7 @@ impl GuiState {
 
     fn handle_install(&self) {
         let options = if Self::is_checked(self.radio_direct) {
-            DroverOptions {
-                proxy: String::new(),
-            }
+            DroverOptions::default()
         } else {
             let protocol = if Self::is_checked(self.radio_socks5) {
                 ProxyProtocol::Socks5
@@ -192,12 +194,34 @@ impl GuiState {
                 port,
                 auth,
             };
+            let proxy_udp =
+                protocol == ProxyProtocol::Socks5 && Self::is_checked(self.check_udp);
+            let problem = if protocol == ProxyProtocol::Socks5 && cfg.auth.is_some() {
+                Some(
+                    "Authentication for SOCKS5 is not supported. Please use a proxy without it, or \
+                     an HTTP proxy.",
+                )
+            } else if ProxyConfig::parse(&cfg.format_proxy_url()).as_ref() != Some(&cfg) {
+                Some("Please enter a valid host name; the login cannot contain a colon.")
+            } else if proxy_udp && cfg.udp_problem().is_some() {
+                Some(
+                    "Voice and video can only go through a proxy with an IPv4 address or a host \
+                     name.",
+                )
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                show_message(self.hwnd, "Discord Drover", problem, true);
+                return;
+            }
             DroverOptions {
                 proxy: cfg.format_proxy_url(),
+                proxy_udp,
             }
         };
 
-        let dirs = find_discord_dirs();
+        let dirs = find_discord_roots();
         if dirs.is_empty() {
             show_message(
                 self.hwnd,
@@ -218,7 +242,7 @@ impl GuiState {
             return;
         }
 
-        let errors = install_to_dirs(&dirs, &options, &embedded_assets());
+        let errors = install_to_roots(&dirs, &options, &embedded_assets());
         if errors.is_empty() {
             let list: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
             let msg = format!(
@@ -228,17 +252,16 @@ impl GuiState {
             );
             show_message(self.hwnd, "Discord Drover", &msg, false);
         } else {
-            let list: Vec<String> = errors.iter().map(|p| p.display().to_string()).collect();
             let msg = format!(
-                "Failed to write the following file(s):\n\n{}",
-                list.join("\n")
+                "Some files could not be installed:\n\n{}",
+                errors.join("\n")
             );
             show_message(self.hwnd, "Discord Drover", &msg, true);
         }
     }
 
     fn handle_uninstall(&self) {
-        let dirs = find_discord_dirs();
+        let dirs = find_discord_roots();
         if dirs.is_empty() {
             show_message(
                 self.hwnd,
@@ -259,7 +282,7 @@ impl GuiState {
             return;
         }
 
-        let errors = uninstall_from_dirs(&dirs);
+        let errors = uninstall_from_roots(&dirs);
         if errors.is_empty() {
             let list: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
             let msg = format!(
@@ -269,10 +292,9 @@ impl GuiState {
             );
             show_message(self.hwnd, "Discord Drover", &msg, false);
         } else {
-            let list: Vec<String> = errors.iter().map(|p| p.display().to_string()).collect();
             let msg = format!(
-                "Failed to remove the following file(s):\n\n{}",
-                list.join("\n")
+                "Some files could not be restored or removed:\n\n{}",
+                errors.join("\n")
             );
             show_message(self.hwnd, "Discord Drover", &msg, true);
         }
@@ -462,7 +484,7 @@ pub fn run() -> i32 {
         left: 0,
         top: 0,
         right: scale(360, dpi),
-        bottom: scale(260, dpi),
+        bottom: scale(290, dpi),
     };
     unsafe {
         AdjustWindowRectExForDpi(&mut rect, style, 0, ex_style, dpi);
@@ -684,6 +706,22 @@ pub fn run() -> i32 {
         dpi,
     );
 
+    let check_udp = create_control(
+        hwnd,
+        hinstance,
+        font,
+        "BUTTON",
+        "Voice and video through the proxy (UDP)",
+        WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+        0,
+        16,
+        208,
+        328,
+        22,
+        ID_CHECK_UDP,
+        dpi,
+    );
+
     let link_name = String::from_utf16_lossy(unsafe {
         let mut len = 0;
         while *WC_LINK.add(len) != 0 {
@@ -700,7 +738,7 @@ pub fn run() -> i32 {
         WS_TABSTOP,
         0,
         16,
-        221,
+        251,
         120,
         20,
         ID_LINK_GITHUB,
@@ -716,7 +754,7 @@ pub fn run() -> i32 {
         WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
         0,
         174,
-        214,
+        244,
         82,
         28,
         ID_BTN_INSTALL,
@@ -731,7 +769,7 @@ pub fn run() -> i32 {
         WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
         262,
-        214,
+        244,
         82,
         28,
         ID_BTN_UNINSTALL,
@@ -749,6 +787,7 @@ pub fn run() -> i32 {
         check_auth,
         edit_login,
         edit_password,
+        check_udp,
     });
     state.load_initial_options();
     unsafe {

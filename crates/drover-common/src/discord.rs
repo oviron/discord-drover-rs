@@ -2,12 +2,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::options::{
-    DLL_FILENAME, DLL_FILENAME_X64, DLL_FILENAME_X86, OPTIONS_FILENAME, PHOENIX_DLL_FILENAME,
-};
+use crate::options::{DISCORD_ORIG_FILENAME, OPTIONS_FILENAME};
 
 pub const DISCORD_EXES: [&str; 3] = ["Discord.exe", "DiscordCanary.exe", "DiscordPTB.exe"];
-pub const DISCORD_DIR_PREFIXES: [&str; 2] = ["app-", "phoenix-"];
 
 const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
 const IMAGE_FILE_MACHINE_I386: u16 = 0x014c;
@@ -18,27 +15,75 @@ pub fn is_discord_executable(filename: &str) -> bool {
         .any(|exe| exe.eq_ignore_ascii_case(filename))
 }
 
+pub fn is_orig_launcher(filename: &str) -> bool {
+    filename.eq_ignore_ascii_case(DISCORD_ORIG_FILENAME)
+}
+
+/// Helpers without a side-loaded DLL that talk to the network themselves.
+pub fn is_injectable_helper(filename: &str) -> bool {
+    ["discord_media.exe", "updater_bootstrap.exe"]
+        .iter()
+        .any(|exe| exe.eq_ignore_ascii_case(filename))
+}
+
+pub fn is_any_discord_process(filename: &str) -> bool {
+    is_discord_executable(filename)
+        || is_orig_launcher(filename)
+        || is_injectable_helper(filename)
+        || filename.eq_ignore_ascii_case("Discord Helper (Crash Handler).exe")
+}
+
+/// Last component of a path written with either separator.
+pub fn file_name(path: &Path) -> Option<&str> {
+    path.to_str()?
+        .trim_end_matches(['\\', '/'])
+        .rsplit(['\\', '/'])
+        .next()
+        .filter(|name| !name.is_empty())
+}
+
 pub fn dir_has_discord_executable(dir: &Path) -> bool {
     DISCORD_EXES.iter().any(|exe| dir.join(exe).is_file())
 }
 
-pub fn is_phoenix_dir(dir: &Path) -> bool {
-    let leaf_is_phoenix = dir
-        .to_str()
-        .and_then(|s| s.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next())
-        .is_some_and(|leaf| {
-            leaf.len() >= 8 && leaf[..8].eq_ignore_ascii_case("phoenix-")
-        });
-
-    leaf_is_phoenix || dir.join("discord_media_core.dll").is_file()
+fn has_prefix(dir: &Path, prefix: &str) -> bool {
+    file_name(dir)
+        .and_then(|name| name.get(..prefix.len()))
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
-pub fn target_dll_filename(is_phoenix: bool) -> &'static str {
-    if is_phoenix {
-        PHOENIX_DLL_FILENAME
-    } else {
-        DLL_FILENAME
+pub fn is_app_dir(dir: &Path) -> bool {
+    has_prefix(dir, "app-")
+}
+
+pub fn is_phoenix_dir(dir: &Path) -> bool {
+    has_prefix(dir, "phoenix-")
+}
+
+/// A versioned client folder below the Discord root.
+pub fn is_client_dir(dir: &Path) -> bool {
+    is_app_dir(dir) || is_phoenix_dir(dir)
+}
+
+/// The Discord root a folder belongs to: its parent for `app-*` and `phoenix-*`, else itself.
+pub fn discord_root_of(dir: &Path) -> PathBuf {
+    match dir.parent() {
+        Some(parent) if is_client_dir(dir) => parent.to_path_buf(),
+        _ => dir.to_path_buf(),
     }
+}
+
+/// Name of the root launcher, guessed from the folder's name when the file is missing.
+pub fn root_launcher_name(root: &Path) -> &'static str {
+    DISCORD_EXES
+        .into_iter()
+        .find(|exe| root.join(exe).is_file())
+        .or_else(|| {
+            DISCORD_EXES.into_iter().find(|exe| {
+                file_name(root).is_some_and(|name| exe[..exe.len() - 4].eq_ignore_ascii_case(name))
+            })
+        })
+        .unwrap_or(DISCORD_EXES[0])
 }
 
 /// Inspects a PE header slice (`>= 4096` bytes recommended) and returns `Some(true)` for AMD64,
@@ -62,85 +107,53 @@ pub fn pe_is_win64(bytes: &[u8]) -> Option<bool> {
     }
 }
 
-pub fn file_is_win64(path: &Path) -> bool {
-    let Ok(mut f) = File::open(path) else {
-        return false;
-    };
-    let mut buf = [0u8; 4096];
-    let Ok(n) = f.read(&mut buf) else {
-        return false;
-    };
-    pe_is_win64(&buf[..n]).unwrap_or(false)
+/// Bitness of a PE file, `None` when it cannot be read or is not one.
+pub fn file_is_win64(path: &Path) -> Option<bool> {
+    let mut buf = Vec::with_capacity(4096);
+    File::open(path).ok()?.take(4096).read_to_end(&mut buf).ok()?;
+    pe_is_win64(&buf)
 }
 
-pub fn discord_exe_is_win64(dir: &Path) -> bool {
-    for exe in DISCORD_EXES {
-        let candidate = dir.join(exe);
-        if candidate.is_file() {
-            return file_is_win64(&candidate);
-        }
-    }
-    false
+/// Bitness of the Discord executable in a client folder.
+pub fn discord_exe_is_win64(dir: &Path) -> Option<bool> {
+    DISCORD_EXES
+        .iter()
+        .map(|exe| dir.join(exe))
+        .find(|exe| exe.is_file())
+        .and_then(|exe| file_is_win64(&exe))
 }
 
-/// Selects the source DLL from `src_dir` matching the bitness of the Discord executable in `discord_dir`.
-pub fn dll_source_for_dir(
-    src_dir: &Path,
-    discord_dir: &Path,
-    fallback_module_path: Option<&Path>,
-) -> Option<PathBuf> {
-    let is_x64 = discord_exe_is_win64(discord_dir);
-    let arch_name = if is_x64 {
-        DLL_FILENAME_X64
-    } else {
-        DLL_FILENAME_X86
+fn client_dirs(root: &Path, matches: fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
     };
-
-    let arch_path = src_dir.join(arch_name);
-    if arch_path.is_file() {
-        return Some(arch_path);
-    }
-
-    for generic in [DLL_FILENAME, PHOENIX_DLL_FILENAME] {
-        let p = src_dir.join(generic);
-        if p.is_file() && file_is_win64(&p) == is_x64 {
-            return Some(p);
-        }
-    }
-
-    if let Some(fb) = fallback_module_path
-        && fb.is_file()
-        && file_is_win64(fb) == is_x64
-    {
-        return Some(fb.to_path_buf());
-    }
-
-    None
-}
-
-/// Scans `base_dir` for immediate subdirectories starting with `app-` or `phoenix-` (case-insensitive)
-/// that contain a Discord executable.
-pub fn find_discord_dirs_in_base(base_dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(base_dir) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let has_prefix = DISCORD_DIR_PREFIXES
-            .iter()
-            .any(|p| name.len() >= p.len() && name[..p.len()].eq_ignore_ascii_case(p));
-        if has_prefix && dir_has_discord_executable(&path) {
-            out.push(path);
-        }
-    }
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && matches(path))
+        .collect();
+    out.sort();
     out
+}
+
+/// `app-*` folders of `root` that contain a Discord executable.
+pub fn app_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = client_dirs(root, is_app_dir);
+    dirs.retain(|dir| dir_has_discord_executable(dir));
+    dirs
+}
+
+pub fn phoenix_dirs(root: &Path) -> Vec<PathBuf> {
+    client_dirs(root, is_phoenix_dir)
+}
+
+pub fn has_root_launcher(root: &Path) -> bool {
+    root.join(DISCORD_ORIG_FILENAME).is_file() || dir_has_discord_executable(root)
+}
+
+/// False for the empty folders an uninstalled Discord channel leaves behind.
+pub fn is_install_target(root: &Path) -> bool {
+    has_root_launcher(root) || !app_dirs(root).is_empty()
 }
 
 pub fn parse_dir_version(dir: &Path) -> Option<[u32; 4]> {
@@ -185,23 +198,47 @@ pub fn newest_discord_dir(dirs: &[PathBuf]) -> Option<PathBuf> {
     Some(best.clone())
 }
 
-pub fn find_most_suitable_options_path(dirs: &[PathBuf], current_dir: &Path) -> Option<PathBuf> {
-    let dirs_with_opts: Vec<PathBuf> = dirs
+/// Existing `drover.ini` to show in the installer: from a Discord root, else from the newest
+/// client folder (where versions before 1.1 kept it), else from the current folder.
+pub fn find_most_suitable_options_path(roots: &[PathBuf], current_dir: &Path) -> Option<PathBuf> {
+    let has_options = |dir: &PathBuf| dir.join(OPTIONS_FILENAME).is_file();
+    let clients: Vec<PathBuf> = roots
         .iter()
-        .filter(|d| d.join(OPTIONS_FILENAME).is_file())
-        .cloned()
+        .flat_map(|root| app_dirs(root).into_iter().chain(phoenix_dirs(root)))
+        .filter(has_options)
         .collect();
-    if let Some(newest) = newest_discord_dir(&dirs_with_opts) {
-        let candidate = newest.join(OPTIONS_FILENAME);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    let local = current_dir.join(OPTIONS_FILENAME);
-    if local.is_file() {
-        return Some(local);
-    }
-    None
+    roots
+        .iter()
+        .find(|root| has_options(root))
+        .cloned()
+        .or_else(|| newest_discord_dir(&clients))
+        .or_else(|| Some(current_dir.to_path_buf()).filter(has_options))
+        .map(|dir| dir.join(OPTIONS_FILENAME))
+}
+
+/// A minimal but complete executable header with the given bitness and image version.
+#[cfg(test)]
+pub(crate) fn make_test_exe(is_x64: bool, version: (u16, u16)) -> Vec<u8> {
+    let mut buf = make_test_pe(is_x64);
+    buf.resize(512, 0);
+    let optional_size: u16 = if is_x64 { 240 } else { 224 };
+    let magic: u16 = if is_x64 { 0x20b } else { 0x10b };
+    buf[0x80 + 20..0x80 + 22].copy_from_slice(&optional_size.to_le_bytes());
+    buf[0x80 + 22..0x80 + 24].copy_from_slice(&0x0002u16.to_le_bytes());
+    buf[0x80 + 24..0x80 + 26].copy_from_slice(&magic.to_le_bytes());
+    buf[0x80 + 68..0x80 + 70].copy_from_slice(&version.0.to_le_bytes());
+    buf[0x80 + 70..0x80 + 72].copy_from_slice(&version.1.to_le_bytes());
+    buf
+}
+
+#[cfg(test)]
+pub(crate) fn temp_dir(name: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!("drover_{name}_{}_{n}", std::process::id()));
+    fs::create_dir_all(&p).unwrap();
+    p
 }
 
 #[cfg(test)]
@@ -223,17 +260,6 @@ pub(crate) fn make_test_pe(is_x64: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let p = std::env::temp_dir().join(format!("drover_disc_{name}_{nanos}"));
-        fs::create_dir_all(&p).unwrap();
-        p
-    }
 
     #[test]
     fn recognizes_discord_exes_and_phoenix_dirs() {
@@ -242,10 +268,15 @@ mod tests {
         assert!(is_discord_executable("DiscordPTB.exe"));
         assert!(!is_discord_executable("Update.exe"));
 
+        assert!(is_any_discord_process("discord_orig.exe"));
+        assert!(is_any_discord_process("Discord_Media.exe"));
+        assert!(is_any_discord_process("updater_bootstrap.exe"));
+        assert!(!is_any_discord_process("drover.exe"));
+
         assert!(is_phoenix_dir(Path::new("C:\\Discord\\phoenix-1.0.10")));
         assert!(!is_phoenix_dir(Path::new("C:\\Discord\\app-1.0.9273")));
-        assert_eq!(target_dll_filename(true), "CoreMessaging.dll");
-        assert_eq!(target_dll_filename(false), "version.dll");
+        assert!(is_app_dir(Path::new("C:\\Discord\\APP-1.0.9273\\")));
+        assert!(!is_client_dir(Path::new("C:\\Discord")));
     }
 
     #[test]
@@ -263,27 +294,37 @@ mod tests {
     }
 
     #[test]
-    fn finds_newest_dir_and_options_path() {
-        let root = temp_dir("newest");
+    fn finds_roots_clients_and_options() {
+        let base = temp_dir("newest");
+        let root = base.join("DiscordPTB");
         let app_old = root.join("app-1.0.9270");
         let app_new = root.join("app-1.0.9273");
         let phoenix = root.join("phoenix-1.0.5");
-        fs::create_dir_all(&app_old).unwrap();
-        fs::create_dir_all(&app_new).unwrap();
-        fs::create_dir_all(&phoenix).unwrap();
-        fs::write(app_old.join("Discord.exe"), make_test_pe(true)).unwrap();
-        fs::write(app_new.join("Discord.exe"), make_test_pe(true)).unwrap();
-        fs::write(phoenix.join("Discord.exe"), make_test_pe(true)).unwrap();
-        fs::write(app_old.join(OPTIONS_FILENAME), "[drover]\r\nproxy = http://1.2.3.4:80\r\n").unwrap();
+        for dir in [&app_old, &app_new, &phoenix] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let roots = [root.clone()];
+        assert!(!is_install_target(&root));
+        assert_eq!(root_launcher_name(&root), "DiscordPTB.exe");
+        for dir in [&app_old, &app_new] {
+            fs::write(dir.join("Discord.exe"), make_test_pe(true)).unwrap();
+        }
+        assert!(is_install_target(&root));
+        assert_eq!(app_dirs(&root), [app_old.clone(), app_new.clone()]);
+        assert_eq!(phoenix_dirs(&root), vec![phoenix.clone()]);
+        assert_eq!(newest_discord_dir(&app_dirs(&root)), Some(app_new));
+        assert_eq!(discord_root_of(&phoenix), root);
+        assert_eq!(discord_root_of(&root), root);
+        assert_eq!(find_most_suitable_options_path(&roots, &base), None);
 
-        let found = find_discord_dirs_in_base(&root);
-        assert_eq!(found.len(), 3);
-        assert_eq!(newest_discord_dir(&found).unwrap(), app_new);
-
-        // Should pick app_old because app_new and phoenix don't have drover.ini yet
-        let opt_path = find_most_suitable_options_path(&found, &root).unwrap();
-        assert_eq!(opt_path, app_old.join(OPTIONS_FILENAME));
-
-        let _ = fs::remove_dir_all(&root);
+        let ini = "[drover]\r\nproxy = http://1.2.3.4:80\r\n";
+        for dir in [&base, &app_old, &root] {
+            fs::write(dir.join(OPTIONS_FILENAME), ini).unwrap();
+            assert_eq!(
+                find_most_suitable_options_path(&roots, &base),
+                Some(dir.join(OPTIONS_FILENAME))
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }

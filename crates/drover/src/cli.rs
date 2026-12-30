@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use drover_common::proxy::ProxyConfig;
+use drover_common::proxy::{ProxyConfig, ProxyProtocol};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
@@ -9,6 +9,7 @@ pub enum CliAction {
     Version,
     Install {
         proxy: Option<ProxyConfig>,
+        udp: bool,
         dirs: Vec<PathBuf>,
     },
     Uninstall {
@@ -27,9 +28,11 @@ pub fn usage_text() -> &'static str {
         "Options:\n",
         "  --install         Install Drover into Discord directories\n",
         "  --uninstall       Remove Drover from Discord directories\n",
-        "  --proxy <url>     Proxy URL (e.g. http://127.0.0.1:8080 or socks5://user:pass@127.0.0.1:10808)\n",
+        "  --proxy <url>     Proxy URL (e.g. http://127.0.0.1:8080 or socks5://127.0.0.1:10808)\n",
+        "  --udp             Send voice, video and screen sharing through the proxy too\n",
+        "                    (needs a SOCKS5 proxy without a login that supports UDP ASSOCIATE)\n",
         "  --direct          Install without proxy (direct connection)\n",
-        "  --dir <path>      Target Discord app-* / phoenix-* directory (repeatable; skips auto-discovery)\n",
+        "  --dir <path>      Discord root folder, e.g. %LOCALAPPDATA%\\Discord (repeatable; skips auto-discovery)\n",
         "  -V, --version     Print version information\n",
         "  -h, --help        Print this help message\n",
     )
@@ -53,6 +56,7 @@ where
     let mut uninstall = false;
     let mut proxy_raw: Option<String> = None;
     let mut direct = false;
+    let mut udp = false;
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut help = false;
     let mut version = false;
@@ -65,6 +69,7 @@ where
             "--install" => install = true,
             "--uninstall" => uninstall = true,
             "--direct" => direct = true,
+            "--udp" => udp = true,
             "--proxy" => {
                 let val = iter
                     .next()
@@ -121,7 +126,18 @@ where
             Some(raw) => {
                 let parsed = ProxyConfig::parse(&raw)
                     .ok_or_else(|| format!("invalid proxy URL: {raw}"))?;
+                if parsed.protocol == ProxyProtocol::Socks5 && parsed.auth.is_some() {
+                    return Err("a SOCKS5 proxy with a login is not supported; use one without a \
+                                login or an HTTP proxy"
+                        .to_string());
+                }
+                if udp && let Some(problem) = parsed.udp_problem() {
+                    return Err(format!("--udp: {problem}"));
+                }
                 Some(parsed)
+            }
+            None if direct && udp => {
+                return Err("--udp needs --proxy".to_string());
             }
             None if direct => None,
             None => {
@@ -131,12 +147,12 @@ where
                 );
             }
         };
-        return Ok(CliAction::Install { proxy, dirs });
+        return Ok(CliAction::Install { proxy, udp, dirs });
     }
 
     if uninstall {
-        if proxy_raw.is_some() || direct {
-            return Err("--proxy and --direct cannot be used with --uninstall".to_string());
+        if proxy_raw.is_some() || direct || udp {
+            return Err("--proxy, --direct and --udp cannot be used with --uninstall".to_string());
         }
         return Ok(CliAction::Uninstall { dirs });
     }
@@ -147,7 +163,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drover_common::proxy::ProxyProtocol;
 
     #[test]
     fn empty_args_launches_gui() {
@@ -168,7 +183,7 @@ mod tests {
         let res = parse_args([
             "--install",
             "--proxy",
-            "socks5://alice:secret@127.0.0.1:10808",
+            "http://alice:secret@127.0.0.1:10808",
             "--dir",
             "/tmp/app-1.0.1",
             "--dir=/tmp/phoenix-1.0.2",
@@ -176,9 +191,10 @@ mod tests {
         .unwrap();
 
         match res {
-            CliAction::Install { proxy, dirs } => {
+            CliAction::Install { proxy, udp, dirs } => {
+                assert!(!udp);
                 let p = proxy.expect("proxy expected");
-                assert_eq!(p.protocol, ProxyProtocol::Socks5);
+                assert_eq!(p.protocol, ProxyProtocol::Http);
                 assert_eq!(p.host, "127.0.0.1");
                 assert_eq!(p.port, 10808);
                 assert_eq!(p.auth, Some(("alice".into(), "secret".into())));
@@ -201,6 +217,7 @@ mod tests {
             direct,
             CliAction::Install {
                 proxy: None,
+                udp: false,
                 dirs: Vec::new(),
             }
         );
@@ -214,6 +231,20 @@ mod tests {
             }
             other => panic!("unexpected action: {other:?}"),
         }
+    }
+
+    #[test]
+    fn udp_needs_a_usable_socks5_proxy() {
+        let parse = |proxy: &str| parse_args(["--install", "--udp", "--proxy", proxy]);
+        assert!(matches!(
+            parse("socks5://127.0.0.1:1080"),
+            Ok(CliAction::Install { udp: true, .. })
+        ));
+        assert!(parse("http://127.0.0.1:1080").is_err());
+        assert!(parse("socks5://[::1]:1080").is_err());
+        assert!(parse_args(["--install", "--udp", "--direct"]).is_err());
+        assert!(parse_args(["--uninstall", "--udp"]).is_err());
+        assert!(parse_args(["--install", "--proxy", "socks5://u:p@127.0.0.1:1080"]).is_err());
     }
 
     #[test]

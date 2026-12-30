@@ -4,10 +4,12 @@ members = [
     "crates/drover-common",
     "crates/drover-dll",
     "crates/drover",
+    "crates/drover-launcher",
+    "crates/drover-testhost",
 ]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 license = "MIT"
 
