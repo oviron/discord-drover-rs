@@ -19,7 +19,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust targets
         uses: dtolnay/rust-toolchain@stable
@@ -126,14 +126,14 @@ jobs:
           (cd release-assets && sha256sum drover.exe > drover.exe.sha256)
           ls -lh release-assets/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: drover-windows-x64
           path: release-assets/*
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             release-assets/drover.exe
