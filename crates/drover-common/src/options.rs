@@ -3,28 +3,31 @@ use std::io;
 use std::path::Path;
 
 pub const DLL_FILENAME: &str = "version.dll";
-pub const DLL_FILENAME_X64: &str = "version.x64.dll";
-pub const DLL_FILENAME_X86: &str = "version.x86.dll";
-pub const PHOENIX_DLL_FILENAME: &str = "CoreMessaging.dll";
+pub const DISCORD_ORIG_FILENAME: &str = "Discord_orig.exe";
+pub const BACKUP_LAUNCHER_FILENAME: &str = "drover-launcher.bin";
 pub const OPTIONS_FILENAME: &str = "drover.ini";
 pub const PACKET_FILENAME: &str = "drover-packet.bin";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DroverOptions {
     pub proxy: String,
+    /// Relay voice, video and screen sharing through the SOCKS5 proxy as well.
+    pub proxy_udp: bool,
 }
 
 /// Loads `drover.ini` from `path`. Missing or unreadable files yield default (empty) options.
 pub fn load_options(path: &Path) -> DroverOptions {
-    let Ok(content) = fs::read_to_string(path) else {
+    let Ok(content) = fs::read(path) else {
         return DroverOptions::default();
     };
-    parse_options(&content)
+    parse_options(&String::from_utf8_lossy(&content))
 }
 
 pub fn parse_options(content: &str) -> DroverOptions {
+    let mut options = DroverOptions::default();
+    let mut seen_proxy = false;
     let mut in_drover_section = false;
-    for raw_line in content.lines() {
+    for raw_line in content.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
             continue;
@@ -38,21 +41,24 @@ pub fn parse_options(content: &str) -> DroverOptions {
             && let Some(eq_idx) = line.find('=')
         {
             let key = line[..eq_idx].trim();
-            if key.eq_ignore_ascii_case("proxy") {
-                let val = line[eq_idx + 1..].trim();
-                return DroverOptions {
-                    proxy: val.to_string(),
-                };
+            let value = line[eq_idx + 1..].trim();
+            if key.eq_ignore_ascii_case("proxy") && !seen_proxy {
+                seen_proxy = true;
+                options.proxy = value.to_string();
+            } else if key.eq_ignore_ascii_case("proxy-udp") {
+                options.proxy_udp = ["1", "true", "yes", "on"]
+                    .iter()
+                    .any(|on| on.eq_ignore_ascii_case(value));
             }
         }
     }
-    DroverOptions::default()
+    options
 }
 
 pub fn save_options(path: &Path, opt: &DroverOptions) -> io::Result<()> {
     let line = format!("proxy = {}", opt.proxy.trim());
-    let body = format!("[drover]\r\n{}\r\n", line.trim());
-    fs::write(path, body)
+    let udp = u8::from(opt.proxy_udp);
+    fs::write(path, format!("[drover]\r\n{}\r\nproxy-udp = {udp}\r\n", line.trim()))
 }
 
 #[cfg(test)]
@@ -76,6 +82,18 @@ mod tests {
     }
 
     #[test]
+    fn reads_proxy_udp_in_any_order() {
+        let udp = |ini: &str| parse_options(ini).proxy_udp;
+        assert!(udp("[drover]\nproxy-udp = 1\nproxy = socks5://h:1\n"));
+        assert!(udp("[drover]\nproxy = socks5://h:1\nPROXY-UDP = Yes"));
+        assert!(udp("\u{feff}[drover]\r\nproxy-udp = 1\r\n"));
+        assert!(!udp("[drover]\nproxy = socks5://h:1\nproxy-udp = 0"));
+        assert!(!udp("[drover]\nproxy = socks5://h:1\nproxy-udp ="));
+        assert!(!udp("[drover]\nproxy = socks5://h:1\n[other]\nproxy-udp = 1"));
+        assert_eq!(parse_options("[drover]\nproxy-udp = 1\nproxy = socks5://h:1").proxy, "socks5://h:1");
+    }
+
+    #[test]
     fn handles_empty_proxy_and_missing_file() {
         let opt = parse_options("[drover]\nproxy =\n");
         assert_eq!(opt.proxy, "");
@@ -88,7 +106,8 @@ mod tests {
     fn roundtrips_options_file() {
         let path = temp_file("roundtrip");
         let opt = DroverOptions {
-            proxy: "http://127.0.0.1:8080".into(),
+            proxy: "socks5://127.0.0.1:1080".into(),
+            proxy_udp: true,
         };
         save_options(&path, &opt).unwrap();
         let loaded = load_options(&path);

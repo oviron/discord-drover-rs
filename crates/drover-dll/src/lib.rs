@@ -1,9 +1,18 @@
-pub mod socket_manager;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod socket_manager;
 
 #[cfg(windows)]
 mod exports;
 #[cfg(windows)]
 mod hooks;
+#[cfg(windows)]
+mod tcp_proxy;
+#[cfg(windows)]
+mod udp_proxy;
+#[cfg(windows)]
+mod ws;
+#[cfg(all(windows, test))]
+mod proxy_tests;
 
 /// DLL entry point invoked by the Windows loader.
 ///

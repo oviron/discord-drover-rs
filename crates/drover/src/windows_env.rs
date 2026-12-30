@@ -5,7 +5,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
 
-use drover_common::discord::{find_discord_dirs_in_base, is_discord_executable};
+use drover_common::discord::is_any_discord_process;
+use drover_common::install::install_targets;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -117,7 +118,7 @@ fn push_unique_dir(out: &mut Vec<PathBuf>, seen: &mut HashSet<String>, path: Pat
     }
 }
 
-pub fn find_discord_base_dirs() -> Vec<PathBuf> {
+fn find_discord_base_dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
@@ -149,15 +150,8 @@ pub fn find_discord_base_dirs() -> Vec<PathBuf> {
     out
 }
 
-pub fn find_discord_dirs() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for base in find_discord_base_dirs() {
-        for dir in find_discord_dirs_in_base(&base) {
-            push_unique_dir(&mut out, &mut seen, dir);
-        }
-    }
-    out
+pub fn find_discord_roots() -> Vec<PathBuf> {
+    install_targets(find_discord_base_dirs())
 }
 
 pub fn is_discord_running() -> bool {
@@ -178,7 +172,7 @@ pub fn is_discord_running() -> bool {
                 .position(|&c| c == 0)
                 .unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            if is_discord_executable(&name) {
+            if is_any_discord_process(&name) {
                 found = true;
                 break;
             }
