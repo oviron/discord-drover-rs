@@ -24,7 +24,7 @@ Brings over what hdrover/discord-drover v0.10 and v0.11 do better. Files of earl
 ### Changed
 
 - The translation of `CONNECT` for SOCKS5 proxies now also covers Phoenix and the updater, short and non-blocking reads, and refused connections.
-- An unusable `proxy` value in `drover.ini` now blocks the connection instead of letting Discord connect directly.
+- A `proxy` value in `drover.ini` that cannot be parsed now blocks the connection instead of letting Discord connect directly. An empty or missing value still means no proxy.
 - `--dir` takes the Discord root folder. An `app-*` or `phoenix-*` folder inside it still works.
 
 ### Fixed

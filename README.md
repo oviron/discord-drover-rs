@@ -123,7 +123,7 @@ proxy = socks5://127.0.0.1:1080
 proxy-udp = 1
 ```
 
-- **`proxy`**: `http://` or `socks5://` with a host and port. Empty means Direct mode. A value that cannot be used blocks Discord's connection instead of letting it go out directly.
+- **`proxy`**: `http://` or `socks5://` with a host and port. Empty means Direct mode. A value that is there but cannot be parsed, such as an address without a port, blocks Discord's connection. If the `proxy` line is missing or the file cannot be read, Discord connects directly, as in Direct mode.
 - **`proxy-udp`**: `1` sends voice, video and screen sharing through the proxy. It needs a `socks5://` proxy without a login, given by an IPv4 address or a host name.
 
 The login and password of an HTTP proxy are stored in this file as plain text.
@@ -160,7 +160,9 @@ assets/               Icon and the default drover-packet.bin
 
 ## Update and uninstall
 
-To **update** Drover, close Discord, run the new `drover.exe` and click **Install**. The window shows the settings you already have; on the command line, give them again.
+To **update** Drover, close Discord, run the new `drover.exe` and click **Install**. The window shows the settings it finds first; on the command line, give them again.
+
+**Install** writes the same settings to every Discord it finds: stable, Canary and PTB. If yours differ, update each one separately with `--dir` and its own options.
 
 To **uninstall**, close Discord, run `drover.exe` and click **Uninstall**, or use `--uninstall`. This restores the original `Discord.exe` and removes Drover's files from Discord's folders, `drover.ini` with the proxy login included. Drover installs no service and writes nothing to the registry, so after that you only have to delete `drover.exe`.
 
