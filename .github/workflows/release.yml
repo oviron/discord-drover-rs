@@ -33,16 +33,16 @@ jobs:
 
       - name: Run unit tests and clippy
         run: |
-          cargo test --workspace
-          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run the Winsock tests as x86
-        run: cargo test -p drover-dll --target i686-pc-windows-msvc
+        run: cargo test --locked -p drover-dll --target i686-pc-windows-msvc
 
       - name: Build drover-dll, drover-launcher and the test host (x64 and x86)
         run: |
           for target in x86_64-pc-windows-msvc i686-pc-windows-msvc; do
-            cargo build --release -p drover-dll -p drover-launcher -p drover-testhost --target "$target"
+            cargo build --locked --release -p drover-dll -p drover-launcher -p drover-testhost --target "$target"
           done
 
       - name: Verify PE headers, exports, and naked stubs
@@ -111,7 +111,7 @@ jobs:
           DROVER_LAUNCHER_X64: ${{ github.workspace }}/target/x86_64-pc-windows-msvc/release/drover-launcher.exe
           DROVER_LAUNCHER_X86: ${{ github.workspace }}/target/i686-pc-windows-msvc/release/drover-launcher.exe
         run: |
-          cargo build --release -p drover --target x86_64-pc-windows-msvc
+          cargo build --locked --release -p drover --target x86_64-pc-windows-msvc
 
       - name: Install into a mock Discord, run it through the launcher, uninstall
         timeout-minutes: 5

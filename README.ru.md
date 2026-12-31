@@ -21,7 +21,7 @@
 
 Это написанный с нуля на Rust вариант [hdrover/discord-drover](https://github.com/hdrover/discord-drover), собранный в один файл `drover.exe`. Есть и [поддерживаемый форк оригинала](#какой-выбрать).
 
-**Статус:** v1.1.0, проект поддерживается. Каждая сборка проверяется на Windows с имитацией Discord, 64-битной и 32-битной. С настоящим Discord и живым звонком версия 1.1.0 не проверялась.
+**Статус:** v1.1.1, проект поддерживается. Каждая сборка проверяется на Windows с имитацией Discord, 64-битной и 32-битной. С настоящим Discord и живым звонком версия 1.1.1 не проверялась.
 
 <p align="center"><img src="docs/screenshots/window.png" width="360" alt="Окно Discord Drover: выбор HTTP, SOCKS5 или Direct, адрес и порт, логин и пароль, флажок для голоса и видео через прокси, кнопки Install и Uninstall"></p>
 
@@ -182,14 +182,14 @@ assets/               Значок и drover-packet.bin по умолчанию
 ```powershell
 rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
 
-cargo build --release -p drover-dll -p drover-launcher -p drover-testhost --target x86_64-pc-windows-msvc
-cargo build --release -p drover-dll -p drover-launcher -p drover-testhost --target i686-pc-windows-msvc
+cargo build --locked --release -p drover-dll -p drover-launcher -p drover-testhost --target x86_64-pc-windows-msvc
+cargo build --locked --release -p drover-dll -p drover-launcher -p drover-testhost --target i686-pc-windows-msvc
 
 $env:DROVER_DLL_X64 = "$PWD\target\x86_64-pc-windows-msvc\release\drover_dll.dll"
 $env:DROVER_DLL_X86 = "$PWD\target\i686-pc-windows-msvc\release\drover_dll.dll"
 $env:DROVER_LAUNCHER_X64 = "$PWD\target\x86_64-pc-windows-msvc\release\drover-launcher.exe"
 $env:DROVER_LAUNCHER_X86 = "$PWD\target\i686-pc-windows-msvc\release\drover-launcher.exe"
-cargo build --release -p drover --target x86_64-pc-windows-msvc
+cargo build --locked --release -p drover --target x86_64-pc-windows-msvc
 ```
 
 Результат — `target\x86_64-pc-windows-msvc\release\drover.exe`.

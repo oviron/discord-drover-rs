@@ -21,7 +21,7 @@ It works inside Discord's own processes: no driver, no TUN interface, no system-
 
 This is a from-scratch Rust rewrite of [hdrover/discord-drover](https://github.com/hdrover/discord-drover), packed into one `drover.exe`. There is also a [maintained fork of the original](#which-one-to-choose).
 
-**Status:** v1.1.0, maintained. Every build is tested on Windows against an imitation of Discord, 64-bit and 32-bit. v1.1.0 has not been checked with the real Discord or a live call.
+**Status:** v1.1.1, maintained. Every build is tested on Windows against an imitation of Discord, 64-bit and 32-bit. v1.1.1 has not been checked with the real Discord or a live call.
 
 <p align="center"><img src="docs/screenshots/window.png" width="360" alt="The Discord Drover window: HTTP, SOCKS5 or Direct, host name and port, login and password, a checkbox for voice and video through the proxy, and the Install and Uninstall buttons"></p>
 
@@ -182,14 +182,14 @@ Rust stable (2024 edition) and the MSVC build tools:
 ```powershell
 rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
 
-cargo build --release -p drover-dll -p drover-launcher -p drover-testhost --target x86_64-pc-windows-msvc
-cargo build --release -p drover-dll -p drover-launcher -p drover-testhost --target i686-pc-windows-msvc
+cargo build --locked --release -p drover-dll -p drover-launcher -p drover-testhost --target x86_64-pc-windows-msvc
+cargo build --locked --release -p drover-dll -p drover-launcher -p drover-testhost --target i686-pc-windows-msvc
 
 $env:DROVER_DLL_X64 = "$PWD\target\x86_64-pc-windows-msvc\release\drover_dll.dll"
 $env:DROVER_DLL_X86 = "$PWD\target\i686-pc-windows-msvc\release\drover_dll.dll"
 $env:DROVER_LAUNCHER_X64 = "$PWD\target\x86_64-pc-windows-msvc\release\drover-launcher.exe"
 $env:DROVER_LAUNCHER_X86 = "$PWD\target\i686-pc-windows-msvc\release\drover-launcher.exe"
-cargo build --release -p drover --target x86_64-pc-windows-msvc
+cargo build --locked --release -p drover --target x86_64-pc-windows-msvc
 ```
 
 The result is `target\x86_64-pc-windows-msvc\release\drover.exe`.
