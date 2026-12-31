@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-31
+
 ### Added
 
 - Russian README, a screenshot of the window and a comparison with the fork of the original.
@@ -11,6 +13,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Changed
 
 - Built with `windows-sys` 0.101 instead of 0.59.
+
+### Fixed
+
+- `Cargo.lock` is in the repository and releases are built with `--locked`, so a tag always builds with the same dependencies.
 
 ## [1.1.0] - 2026-12-30
 
@@ -51,7 +57,8 @@ First release: a Rust rewrite of [hdrover/discord-drover](https://github.com/hdr
 - DLLs for 64-bit and 32-bit Discord in one file; the right one is chosen for each Discord folder.
 - The proxy for the updater of Discord 1.0.9273 and later.
 
-[Unreleased]: https://github.com/oviron/discord-drover-rs/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/oviron/discord-drover-rs/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/oviron/discord-drover-rs/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/oviron/discord-drover-rs/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/oviron/discord-drover-rs/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/oviron/discord-drover-rs/releases/tag/v1.0.0
